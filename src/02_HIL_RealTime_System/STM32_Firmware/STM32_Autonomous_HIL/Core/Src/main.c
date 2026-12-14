@@ -27,6 +27,7 @@
 #include "perception.h"
 #include "auto_logic.h"
 #include <string.h> // memcpy için
+#include <stdio.h>  // printf için
 
 /* USER CODE END Includes */
 
@@ -60,8 +61,13 @@ PD_Controller_t     steer_pid;       // Direksiyon PD kontrolcüsü
 Autonomous_Logic_t  auto_brain;      // Ana karar merkezi
 
 // --------------------- GÜVENLİK VE DURUM -------------------------
-uint32_t heartbeat_counter = 0;      // Veri akışını denetleyen sayaç
-uint8_t  is_connected = 0;           // Bağlantı durumu (0: Kopuk, 1: Aktif)
+volatile uint32_t heartbeat_counter = 0; // Veri akışını denetleyen sayaç
+volatile uint8_t  is_connected = 0;      // Bağlantı durumu (0: Kopuk, 1: Aktif)
+
+// Kesme içinde UART transferi yapmamak için ana döngüye devredilen komutlar
+volatile uint8_t tx_command_pending = 0;
+volatile uint8_t tx_stop_pending = 0;
+Control_Command_t tx_command_buffer;
 
 /* USER CODE END PV */
 
@@ -77,6 +83,19 @@ static void MX_TIM6_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+static uint8_t HIL_Command_Checksum(const Control_Command_t *cmd)
+{
+    const uint8_t *bytes = (const uint8_t *)cmd;
+    uint8_t checksum = 0;
+
+    for(uint8_t i = 0; i < (sizeof(Control_Command_t) - 1U); i++)
+    {
+        checksum ^= bytes[i];
+    }
+
+    return checksum;
+}
 
 /* USER CODE END 0 */
 
@@ -136,6 +155,30 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    // UART transferleri kesme içinde değil, ana döngüde yapılır.
+    if(tx_stop_pending)
+    {
+        __disable_irq();
+        tx_stop_pending = 0;
+        __enable_irq();
+
+        Control_Command_t stop_cmd = {0xBB, 0.0f, -1.0f, 0x00};
+        stop_cmd.checksum = HIL_Command_Checksum(&stop_cmd);
+
+        HAL_UART_Transmit(&huart2, (uint8_t *)&stop_cmd, sizeof(stop_cmd), 10);
+    }
+
+    if(tx_command_pending)
+    {
+        Control_Command_t command;
+
+        __disable_irq();
+        command = tx_command_buffer;
+        tx_command_pending = 0;
+        __enable_irq();
+
+        HAL_UART_Transmit(&huart2, (uint8_t *)&command, sizeof(command), 10);
+    }
   }
   /* USER CODE END 3 */
 }
@@ -316,13 +359,16 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 
         // --- 1. GÜVENLİK KONTROLÜ (WATCHDOG) ---
         heartbeat_counter++;
-        if (heartbeat_counter > 50)
+        if (heartbeat_counter > 50U)
         {
-        	// 500ms boyunca yeni veri gelmediyse
-            is_connected = 0;
-            // Acil Durum: Hızı kes, direksiyonu düzelt!
-            Control_Command_t stop_cmd = {0xBB, 0.0f, -1.0f, 0x00};
-            HAL_UART_Transmit(&huart2, (uint8_t*)&stop_cmd, sizeof(Control_Command_t), 10);
+            // 500 ms boyunca yeni veri gelmediyse yalnızca bir kez
+            // acil duruş komutu kuyruğa alınır; UART transferi ana döngüde.
+            if (is_connected)
+            {
+                is_connected = 0;
+                tx_stop_pending = 1;
+            }
+
             HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_SET); // Kırmızı LED Sabit Yanar
         }
 
@@ -335,8 +381,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
             // Karar ver ve komut üret
             Logic_Update(&auto_brain, &perc_state, &steer_pid);
 
-            // Komutu Python'a (CARLA) geri gönder
-            HAL_UART_Transmit(&huart2, (uint8_t*)&auto_brain.last_command, sizeof(Control_Command_t), 10);
+            // Komutu ana döngüye devret; yoğun ISR içinde UART beklemesi yok.
+            tx_command_buffer = auto_brain.last_command;
+            tx_command_pending = 1;
 
             // Mavi LED yan-sön (Sistem çalışıyor "Heartbeat")
             HAL_GPIO_TogglePin(GPIOD, GPIO_PIN_15);
@@ -355,6 +402,9 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
             is_connected = 1;
             heartbeat_counter = 0; // Sayacı sıfırla, bağlantı canlı!
         }
+
+        // DMA normal modda tek paket alır; bir sonraki paket için yeniden başlat.
+        HAL_UART_Receive_DMA(huart, (uint8_t *)&raw_rx_packet, sizeof(Autonomous_Data_t));
     }
 }
 

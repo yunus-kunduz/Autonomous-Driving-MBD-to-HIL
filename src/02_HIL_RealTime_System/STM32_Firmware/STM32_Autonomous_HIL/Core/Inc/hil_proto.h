@@ -20,7 +20,7 @@ typedef struct
     float steer_cmd;        // Hesaplanan direksiyon açısı
     float throttle_cmd;     // Hesaplanan gaz/fren
     uint8_t checksum;
-} Control_Command_t;
+} __attribute__((packed)) Control_Command_t; // Python 10 baytlık paket bekliyor
 
 // Fonksiyon Prototipleri
 void HIL_Proto_Init(void);

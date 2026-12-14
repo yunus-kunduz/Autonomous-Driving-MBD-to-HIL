@@ -33,8 +33,15 @@ def send_to_stm32(lane_error, red_light, obs_bits):
 def receive_from_stm32():
     if ser.in_waiting >= 10: # Komut paketi 10 byte (BB + float + float + Checksum)
         data = ser.read(10)
-        if data[0] == 0xBB: # Doğru komut başlığı mı?
+        if len(data) == 10 and data[0] == 0xBB: # Doğru komut başlığı mı?
             # <BffB -> Header(1), Steer(4), Throttle(4), Checksum(1)
+            checksum = 0
+            for b in data[:9]:
+                checksum ^= b
+
+            if checksum != data[9]:
+                return None, None # Bozuk paketi yoksay
+
             try:
                 res = struct.unpack('<BffB', data)
                 return res[1], res[2] # Steer ve Throttle değerlerini döndür

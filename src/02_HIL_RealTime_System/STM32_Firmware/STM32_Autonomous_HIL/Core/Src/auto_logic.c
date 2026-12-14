@@ -1,4 +1,5 @@
 #include "auto_logic.h"
+#include <stddef.h>
 
 void Logic_Init(Autonomous_Logic_t *logic)
 {
@@ -61,6 +62,12 @@ void Logic_Update(Autonomous_Logic_t *logic, Perception_State_t *perc, PD_Contro
             HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_SET);   // Turuncu LED
             break;
 
+        case STATE_AVOID_RIGHT:
+            logic->last_command.steer_cmd = 0.6f; // Sağa sert kır
+            logic->last_command.throttle_cmd = 0.25f; // Manevrada yavaşla
+            HAL_GPIO_WritePin(GPIOD, GPIO_PIN_13, GPIO_PIN_SET);   // Turuncu LED
+            break;
+
         case STATE_STOP:
             logic->last_command.steer_cmd = 0.0f;
             logic->last_command.throttle_cmd = -1.0f; // Fren/Durma
@@ -71,8 +78,15 @@ void Logic_Update(Autonomous_Logic_t *logic, Perception_State_t *perc, PD_Contro
             break;
     }
 
-    // Checksum hesapla (Haberleşme güvenliği için)
-    logic->last_command.checksum = logic->last_command.header ^
-                                   (uint8_t)logic->last_command.steer_cmd ^
-                                   (uint8_t)logic->last_command.throttle_cmd;
+    // Checksum: checksum alanı hariç tüm paket baytlarının XOR'u.
+    // Python tarafı da aynı kuralı kullanır.
+    const uint8_t *command_bytes = (const uint8_t *)&logic->last_command;
+    uint8_t checksum = 0;
+
+    for(uint8_t i = 0; i < offsetof(Control_Command_t, checksum); i++)
+    {
+        checksum ^= command_bytes[i];
+    }
+
+    logic->last_command.checksum = checksum;
 }
