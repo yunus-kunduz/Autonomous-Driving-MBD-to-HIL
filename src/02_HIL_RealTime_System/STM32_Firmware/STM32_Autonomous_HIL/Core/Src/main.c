@@ -55,7 +55,8 @@ DMA_HandleTypeDef hdma_usart2_tx;
 
 /* USER CODE BEGIN PV */
 
-Autonomous_Data_t   raw_rx_packet;   // DMA'nın veriyi dolduracağı ham paket
+Autonomous_Data_t   raw_rx_packet;   // Son geçerli (checksum doğrulanmış) paket
+Autonomous_Data_t   raw_rx_dma;      // DMA'nın doğrudan dolduracağı geçici paket
 Perception_State_t  perc_state;      // İşlenmiş sensör verileri
 PD_Controller_t     steer_pid;       // Direksiyon PD kontrolcüsü
 Autonomous_Logic_t  auto_brain;      // Ana karar merkezi
@@ -139,7 +140,7 @@ int main(void)
     Logic_Init(&auto_brain);
 
     // 2. UART DMA Alımını Başlat (8 Byte'lık paket bekliyoruz)
-    HAL_UART_Receive_DMA(&huart2, (uint8_t*)&raw_rx_packet, sizeof(Autonomous_Data_t));
+    HAL_UART_Receive_DMA(&huart2, (uint8_t*)&raw_rx_dma, sizeof(Autonomous_Data_t));
 
     // 3. Kontrol Zamanlayıcısını (100Hz) Başlat
     HAL_TIM_Base_Start_IT(&htim6);
@@ -396,15 +397,17 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
     if (huart->Instance == USART2)
     {
-        // Gelen verinin checksum'ını doğrula
-        if (HIL_Validate_Checksum(&raw_rx_packet))
+        // Gelen verinin checksum'ını doğrula. Geçersiz paket son geçerli
+        // veriyi ezmemeli; aksi halde bozuk veri kontrol döngüsünde kullanılır.
+        if (HIL_Validate_Checksum(&raw_rx_dma))
         {
+            memcpy(&raw_rx_packet, &raw_rx_dma, sizeof(Autonomous_Data_t));
             is_connected = 1;
             heartbeat_counter = 0; // Sayacı sıfırla, bağlantı canlı!
         }
 
         // DMA normal modda tek paket alır; bir sonraki paket için yeniden başlat.
-        HAL_UART_Receive_DMA(huart, (uint8_t *)&raw_rx_packet, sizeof(Autonomous_Data_t));
+        HAL_UART_Receive_DMA(huart, (uint8_t *)&raw_rx_dma, sizeof(Autonomous_Data_t));
     }
 }
 
